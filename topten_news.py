@@ -251,4 +251,14 @@ def main():
         all_news = get_high_impact_usd_news()
         for n in all_news:
             diff_seconds = (n["time_bkk"] - now).total_seconds()
-            event_key = f"{n['
+            event_key = f"{n['title']}_{n['time_bkk'].isoformat()}"
+            if 240 <= diff_seconds <= 300 and event_key not in notified_events:
+                send_pre_news_alert(n)
+                notified_events.add(event_key)
+                print(f"[{now.strftime('%H:%M:%S')}] แจ้งเตือนล่วงหน้า 5 นาที: {n['title']}")
+
+        time.sleep(30)
+
+
+if __name__ == "__main__":
+    main()

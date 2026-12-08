@@ -30,7 +30,7 @@ LAST_ATTEMPT_FETCH = None
 
 
 # ==========================================
-# 2. ดึงข่าว USD HIGH IMPACT (กัน 429 แบบ Smart Retry)
+# 2. ดึงข่าว USD HIGH IMPACT (Smart Cache & Backoff)
 # ==========================================
 def fetch_raw_calendar():
     headers = {
@@ -60,12 +60,10 @@ def get_high_impact_usd_news(force=False):
     global CACHED_NEWS, LAST_SUCCESS_FETCH, LAST_ATTEMPT_FETCH
     now = datetime.now(TZ_BANGKOK)
 
-    # ถ้ามีแคชอยู่แล้วและยังไม่เกิน 60 นาที ให้ใช้แคชทันที (ลดโอกาสติด 429)
     if not force and LAST_SUCCESS_FETCH is not None:
         if (now - LAST_SUCCESS_FETCH).total_seconds() < 3600:
             return CACHED_NEWS
 
-    # ถ้าเพิ่งพยายามดึงไปไม่ถึง 15 นาที ให้รอตาม Backoff ก่อน เพื่อไม่ให้ยิงซ้ำถี่
     if not force and LAST_ATTEMPT_FETCH is not None:
         if (now - LAST_ATTEMPT_FETCH).total_seconds() < 900:
             return CACHED_NEWS
@@ -165,7 +163,7 @@ def post_discord(payload):
 
 def send_morning_card(news_list, analysis):
     lines = "\n".join([
-        f"• **{n['time_bkk'].strftime('%d/%m %H:%M น.')}** — {n['title']} (Forecast: `{n['forecast']}` | Prev: `{n['previous']}`)"
+        f"• **{n['time_bkk'].strftime('%H:%M น.')}** — {n['title']} (Forecast: `{n['forecast']}` | Prev: `{n['previous']}`)"
         for n in news_list
     ])
     verdict = analysis.get("verdict", "ลง (Bearish)")
@@ -222,7 +220,6 @@ def main():
 
     news_now = get_high_impact_usd_news(force=True)
 
-    # โหมดทดสอบทันทีตอนเริ่มรัน (ตั้ง TEST_ON_START=true ใน Railway Variables เมื่อต้องการทดสอบ)
     if TEST_ON_START:
         sample_news = news_now[:5] if news_now else [{
             "title": "CPI m/m (Sample Test)",
@@ -238,4 +235,20 @@ def main():
         today_str = now.strftime("%Y-%m-%d")
 
         # 1. รอบเช้า 07:00 - 07:05 น.
-        if now.hour == 7 and
+        if now.hour == 7 and now.minute < 5 and last_morning_date != today_str:
+            all_news = get_high_impact_usd_news()
+            next_morning = (now + timedelta(days=1)).replace(hour=7, minute=0, second=0, microsecond=0)
+            window_news = [n for n in all_news if now <= n["time_bkk"] <= next_morning]
+
+            if window_news:
+                analysis = analyze_gold_direction(window_news)
+                send_morning_card(window_news, analysis)
+            else:
+                print(f"[{now.strftime('%H:%M:%S')}] ไม่มีข่าว High Impact USD ในช่วง 24 ชม. ข้างหน้า")
+            last_morning_date = today_str
+
+        # 2. แจ้งเตือนล่วงหน้า 5 นาทีก่อนข่าวออก
+        all_news = get_high_impact_usd_news()
+        for n in all_news:
+            diff_seconds = (n["time_bkk"] - now).total_seconds()
+            event_key = f"{n['

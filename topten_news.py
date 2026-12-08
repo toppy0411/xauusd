@@ -19,19 +19,28 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 FOREX_FACTORY_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 TZ_BANGKOK = ZoneInfo("Asia/Bangkok")
 
+# ตัวแปรแคชสำหรับเก็บข่าว เพื่อป้องกัน Error 429
+CACHED_NEWS = []
+LAST_FETCH_TIME = None
+
 
 # ==========================================
-# 2. ฟังก์ชันดึงข่าว USD HIGH IMPACT
+# 2. ฟังก์ชันดึงข่าว (พร้อมระบบ Cache 30 นาที)
 # ==========================================
-def get_high_impact_usd_news():
-    headers = {"User-Agent": "Mozilla/5.0"}
+def fetch_news_from_api():
+    """ดึงข้อมูลดิบจาก ForexFactory โดยจำลอง Header บราวเซอร์เต็มรูปแบบ"""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Referer": "https://www.forexfactory.com/"
+    }
     try:
         res = requests.get(FOREX_FACTORY_URL, headers=headers, timeout=15)
         res.raise_for_status()
         events = res.json()
     except Exception as e:
         print(f"[ERROR] ดึงข้อมูล ForexFactory ไม่สำเร็จ: {e}")
-        return []
+        return None
 
     filtered = []
     for item in events:
@@ -47,6 +56,22 @@ def get_high_impact_usd_news():
             except Exception as e:
                 print(f"[WARN] แปลงเวลาข่าวผิดพลาด: {e}")
     return filtered
+
+
+def get_high_impact_usd_news():
+    """อ่านข่าวจากหน่วยความจำ หากเก่าเกิน 30 นาที จึงจะยิงขอข้อมูลใหม่"""
+    global CACHED_NEWS, LAST_FETCH_TIME
+    now = datetime.now(TZ_BANGKOK)
+    
+    if LAST_FETCH_TIME is None or (now - LAST_FETCH_TIME).total_seconds() > 1800:
+        print(f"[{now.strftime('%H:%M:%S')}] กำลังอัปเดตปฏิทินข่าวใหม่จาก ForexFactory...")
+        fresh_data = fetch_news_from_api()
+        if fresh_data is not None:
+            CACHED_NEWS = fresh_data
+            LAST_FETCH_TIME = now
+            print(f"[{now.strftime('%H:%M:%S')}] อัปเดตข้อมูลสำเร็จ พบข่าว USD High Impact {len(CACHED_NEWS)} รายการ")
+    
+    return CACHED_NEWS
 
 
 # ==========================================
@@ -171,6 +196,9 @@ def main():
     last_morning_date = None
     notified_events = set()
 
+    # ดึงข้อมูลรอบแรกทันทีตอนเปิดระบบ
+    get_high_impact_usd_news()
+
     while True:
         now = datetime.now(TZ_BANGKOK)
         today_str = now.strftime("%Y-%m-%d")
@@ -188,7 +216,7 @@ def main():
                 print(f"[{now.strftime('%H:%M:%S')}] ไม่มีข่าว High Impact USD ในช่วง 24 ชม. ข้างหน้า")
             last_morning_date = today_str
 
-        # 2. แจ้งเตือนล่วงหน้า 5 นาทีก่อนข่าวออก
+        # 2. แจ้งเตือนล่วงหน้า 5 นาทีก่อนข่าวออก (เช็กจากข้อมูลใน Cache)
         all_news = get_high_impact_usd_news()
         for n in all_news:
             diff_seconds = (n["time_bkk"] - now).total_seconds()

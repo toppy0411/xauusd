@@ -20,30 +20,35 @@ TARGET_URL = os.getenv("TARGET_URL", "https://www.fastbull.com/list-position?ord
 TEST_ON_START = os.getenv("TEST_ON_START", "false").lower() == "true"
 
 TZ_BANGKOK = ZoneInfo("Asia/Bangkok")
-SCREENSHOT_PATH = "fastbull_xauusd_ob.png"
+SCREENSHOT_PATH = "fastbull_xauusd_full.png"
 
 
 # ==========================================
-# 2. เปิด FastBull (pairId=28 = XAUUSD) และแคปตาราง Open Orders & Open Positions
+# 2. เปิดหน้า FastBull XAUUSD และแคปเต็มหน้าแรก (ไม่ตัดขอบ)
 # ==========================================
-def capture_fastbull_orderbook(url, output_path):
+def capture_fastbull_full_first_view(url, output_path):
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             context = browser.new_context(
-                viewport={"width": 1440, "height": 1100},
+                viewport={"width": 1440, "height": 900},
                 user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
             )
             page = context.new_page()
-            print(f"[BROWSER] กำลังเปิดหน้าเว็บ XAUUSD Order Book: {url}")
+            print(f"[BROWSER] กำลังเปิดหน้าเว็บ: {url}")
             page.goto(url, wait_until="domcontentloaded", timeout=45000)
-            page.wait_for_timeout(4000)
 
+            # รอให้ข้อมูลตาราง Open Orders และ Open Positions โหลดครบ
+            page.wait_for_timeout(6000)
+
+            # ปิด Pop-up หากมีเด้งขึ้นมา
             try:
                 page.keyboard.press("Escape")
+                page.wait_for_timeout(500)
             except Exception:
                 pass
 
+            # ตรวจสอบให้แน่ใจว่าเลือกแท็บ Order Book อยู่ (เผื่อหน้าเว็บเปิดแท็บอื่น)
             try:
                 ob_btn = page.get_by_text("Order Book", exact=True).first
                 if ob_btn.is_visible():
@@ -52,34 +57,14 @@ def capture_fastbull_orderbook(url, output_path):
             except Exception:
                 pass
 
-            page.wait_for_timeout(4000)
+            # บังคับเลื่อนหน้าจอกลับไปบนสุด (ตำแหน่งหน้าแรก 0, 0)
+            page.evaluate("window.scrollTo(0, 0)")
+            page.wait_for_timeout(1500)
 
-            open_orders_header = page.get_by_text("Open Orders", exact=True).last
-            if open_orders_header.count() > 0:
-                box = open_orders_header.bounding_box()
-                if box:
-                    page.evaluate(f"window.scrollBy(0, {box['y'] - 40})")
-                    page.wait_for_timeout(1000)
+            # แคปภาพเต็มหน้าจอแรก (ไม่ใช้ clip ตัดส่วนใดออก)
+            page.screenshot(path=output_path, full_page=False)
+            print(f"[BROWSER] แคปภาพเต็มหน้าแรกสำเร็จ -> {output_path}")
 
-                    clip_x = max(0, box["x"] - 230)
-                    page.screenshot(
-                        path=output_path,
-                        clip={
-                            "x": clip_x,
-                            "y": 20,
-                            "width": 980,
-                            "height": 640
-                        }
-                    )
-                    print(f"[BROWSER] แคปตาราง Open Orders & Open Positions สำเร็จ -> {output_path}")
-                    browser.close()
-                    return True
-
-            page.screenshot(
-                path=output_path,
-                clip={"x": 420, "y": 320, "width": 980, "height": 640}
-            )
-            print(f"[BROWSER] แคปภาพโหมดสำรองสำเร็จ -> {output_path}")
             browser.close()
             return True
     except Exception as e:
@@ -101,10 +86,10 @@ def analyze_screenshot_with_gemini(image_path):
 
     prompt = """
 คุณคือนักวิเคราะห์ Order Book และสภาพคล่องทองคำ (XAUUSD) ของระบบ TOPTEN
-จากภาพหน้าจอ FastBull Order Book (Open Orders / Open Positions) นี้ กรุณาอ่านตัวเลขราคาและตีความแผนเทรดภาษาไทย:
-1. ระบุราคาปัจจุบันที่แสดงในแถบสีเขียว (current_price)
+จากภาพหน้าจอ FastBull Order Book (ตาราง Open Orders และ Open Positions ตรงกลางขวาของภาพ) กรุณาอ่านตัวเลขราคาจริงจากแกนกลางตารางและตีความแผนเทรดภาษาไทย:
+1. ระบุราคาปัจจุบันที่แสดงในแถบสีเขียวของตาราง Order Book (current_price)
 2. ฟันธงทิศทางระยะสั้นจากสภาพคล่อง (verdict): เลือก "ขึ้น (Bullish) 🟢" หรือ "ลง (Bearish) 🔴"
-3. วิเคราะห์ Open Orders & Open Positions (liquidity_analysis): ชี้โซน Buy Stop / Sell Stop และต้นทุน Buy/Sell (Profit/Loss) ที่กระจุกตัวหนาแน่นพร้อมตัวเลขราคาจริงจากภาพ
+3. วิเคราะห์ Open Orders & Open Positions (liquidity_analysis): ชี้โซน Buy Stop / Sell Stop และต้นทุน Buy/Sell (Profit/Loss) ที่กระจุกตัวหนาแน่นพร้อมตัวเลขราคาจริงจากแกนตาราง
 4. สรุปโซนราคาสำคัญและแผนรับมือ 2-3 ข้อ (action_plan)
 
 ตอบกลับเฉพาะ JSON โครงสร้างนี้เท่านั้น:
@@ -131,7 +116,7 @@ def analyze_screenshot_with_gemini(image_path):
 
 
 # ==========================================
-# 4. ส่งผลสรุป + แนบภาพที่แคปเข้า Discord
+# 4. ส่งผลสรุป + แนบภาพเต็มหน้าแรกเข้า Discord
 # ==========================================
 def send_to_discord_with_image(analysis, image_path):
     if not DISCORD_OB_WEBHOOK_URL:
@@ -183,7 +168,7 @@ def send_to_discord_with_image(analysis, image_path):
 
 def run_orderbook_job():
     print(f"[{datetime.now(TZ_BANGKOK).strftime('%H:%M:%S')}] เริ่มแคปหน้าจอ FastBull Order Book...")
-    if capture_fastbull_orderbook(TARGET_URL, SCREENSHOT_PATH):
+    if capture_fastbull_full_first_view(TARGET_URL, SCREENSHOT_PATH):
         analysis = analyze_screenshot_with_gemini(SCREENSHOT_PATH)
         if analysis:
             send_to_discord_with_image(analysis, SCREENSHOT_PATH)

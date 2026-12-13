@@ -34,21 +34,20 @@ def fetch_cot_data():
         res.raise_for_status()
         soup = BeautifulSoup(res.text, "html.parser")
 
-        # ดึงวันที่รายงานและตารางข้อมูลหลัก
         tables = soup.find_all("table")
         if not tables:
             print("[WARN] ไม่พบตารางข้อมูลในหน้า Tradingster")
             return None
 
         extracted_rows = []
-        for table in tables[:2]:  # ดึงตารางหลักด้านบน
+        for table in tables[:2]:
             for tr in table.find_all("tr"):
                 cols = [td.get_text(strip=True) for td in tr.find_all(["th", "td"])]
                 if any(cols):
                     extracted_rows.append(" | ".join(cols))
 
         raw_text = "\n".join(extracted_rows)
-        return raw_text[:6000]  # จำกัดความยาวข้อความก่อนส่งให้ AI
+        return raw_text[:6000]
     except Exception as e:
         print(f"[ERROR] ดึงข้อมูล Tradingster ไม่สำเร็จ: {e}")
         return None
@@ -88,7 +87,7 @@ def summarize_cot_with_gemini(raw_cot_text):
 """
     try:
         resp = client.models.generate_content(
-            model="gemini-2.5-flash",
+            model="gemini-3.5-flash-lite",
             contents=prompt,
             config=types.GenerateContentConfig(response_mime_type="application/json"),
         )

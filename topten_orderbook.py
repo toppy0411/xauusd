@@ -16,7 +16,7 @@ sys.stdout.reconfigure(line_buffering=True)
 # ==========================================
 DISCORD_OB_WEBHOOK_URL = os.getenv("DISCORD_OB_WEBHOOK_URL", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-TARGET_URL = os.getenv("TARGET_URL", "https://www.fastbull.com/list-position")
+TARGET_URL = os.getenv("TARGET_URL", "https://www.fastbull.com/list-position?orderType=0&pairId=28")
 TEST_ON_START = os.getenv("TEST_ON_START", "false").lower() == "true"
 
 TZ_BANGKOK = ZoneInfo("Asia/Bangkok")
@@ -24,7 +24,7 @@ SCREENSHOT_PATH = "fastbull_xauusd_ob.png"
 
 
 # ==========================================
-# 2. เปิด FastBull, เลือก XAUUSD และแคปเฉพาะกล่องกราฟ (locator.screenshot)
+# 2. เปิด FastBull (pairId=28 = XAUUSD) และแคปเฉพาะกล่องกราฟ
 # ==========================================
 def capture_fastbull_orderbook(url, output_path):
     try:
@@ -35,38 +35,26 @@ def capture_fastbull_orderbook(url, output_path):
                 user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
             )
             page = context.new_page()
-            print(f"[BROWSER] กำลังเปิดหน้าเว็บ: {url}")
+            print(f"[BROWSER] กำลังเปิดหน้าเว็บ XAUUSD Order Book: {url}")
             page.goto(url, wait_until="domcontentloaded", timeout=45000)
             page.wait_for_timeout(4000)
 
-            # ปิด Pop-up ที่อาจเด้งบังหน้าจอ
+            # ปิด Pop-up หากมีเด้งขึ้นมา
             try:
                 page.keyboard.press("Escape")
             except Exception:
                 pass
 
-            # บังคับเลือกแท็บ "Order Book" และคู่เงิน "XAUUSD"
+            # กดปุ่ม Order Book (เผื่อหน้าเว็บเปิดแท็บ Market Sentiment ค้างไว้)
             try:
                 ob_tab = page.get_by_text("Order Book", exact=True).first
                 if ob_tab.is_visible():
                     ob_tab.click()
-                    page.wait_for_timeout(1500)
+                    page.wait_for_timeout(2000)
+            except Exception:
+                pass
 
-                if page.locator("text=XAUUSD").count() == 0:
-                    symbol_btn = page.locator("div, button, input").filter(
-                        has_text="EURUSD"
-                    ).last
-                    if symbol_btn.is_visible():
-                        symbol_btn.click()
-                        page.wait_for_timeout(1000)
-                        page.keyboard.type("XAUUSD")
-                        page.wait_for_timeout(1000)
-                        page.get_by_text("XAUUSD").first.click()
-                        page.wait_for_timeout(3000)
-            except Exception as e:
-                print(f"[WARN] ตรวจสอบการเลือก XAUUSD: {e}")
-
-            # รอให้แท่งกราฟ Open Orders และ Open Positions โหลดครบ
+            # รอให้แท่งกราฟ Open Orders และ Open Positions โหลดครบสมบูรณ์
             page.wait_for_timeout(4000)
 
             # ค้นหากล่องกราฟที่ครอบทั้ง "Open Orders" และ "Open Positions" แล้วแคปเฉพาะกล่องนั้น
@@ -211,9 +199,9 @@ def main():
         now = datetime.now(TZ_BANGKOK)
         slot_key = now.strftime("%Y-%m-%d-%H")
 
-        # รอบวันอาทิตย์ 20:10 น. (ต่อจากข่าว 20:00 และ COT 20:05)
+        # รอบวันอาทิตย์ 20:10 น.
         is_sunday_night = (now.weekday() == 6 and now.hour == 20 and 10 <= now.minute < 15)
-        # รอบเช้าวันจันทร์ - ศุกร์ 07:05 น. (หลังสรุปข่าวเช้า 07:00)
+        # รอบเช้าวันจันทร์ - ศุกร์ 07:05 น.
         is_weekday_morning = (now.weekday() < 5 and now.hour == 7 and 5 <= now.minute < 10)
 
         if (is_sunday_night or is_weekday_morning) and last_sent_slot != slot_key:

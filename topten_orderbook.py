@@ -1,31 +1,3 @@
-import os
-import sys
-import time
-import json
-import requests
-from datetime import datetime
-from zoneinfo import ZoneInfo
-from playwright.sync_api import sync_playwright
-from google import genai
-from google.genai import types
-
-sys.stdout.reconfigure(line_buffering=True)
-
-# ==========================================
-# 1. การตั้งค่า (ดึงจาก Railway Variables)
-# ==========================================
-DISCORD_OB_WEBHOOK_URL = os.getenv("DISCORD_OB_WEBHOOK_URL", "")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-TARGET_URL = os.getenv("TARGET_URL", "https://www.fastbull.com/list-position?orderType=0&pairId=28")
-TEST_ON_START = os.getenv("TEST_ON_START", "false").lower() == "true"
-
-TZ_BANGKOK = ZoneInfo("Asia/Bangkok")
-SCREENSHOT_PATH = "fastbull_xauusd_full.png"
-
-
-# ==========================================
-# 2. เปิดหน้า FastBull XAUUSD และแคปเต็มหน้าแรก (ไม่ตัดขอบ)
-# ==========================================
 def capture_fastbull_full_first_view(url, output_path):
     try:
         with sync_playwright() as p:
@@ -41,14 +13,48 @@ def capture_fastbull_full_first_view(url, output_path):
             # รอให้ข้อมูลตาราง Open Orders และ Open Positions โหลดครบ
             page.wait_for_timeout(6000)
 
-            # ปิด Pop-up หากมีเด้งขึ้นมา
+            # 1. ปิดหน้าต่าง Pop-up "Chart Updates" (คลิกปุ่มกากบาท X หรือซ่อน Modal)
             try:
+                # ลองกด Escape ก่อน
                 page.keyboard.press("Escape")
+                page.wait_for_timeout(500)
+
+                # หากยังมีหน้าต่าง Chart Updates อยู่ ให้คลิกปุ่มปิด (X)
+                if page.locator("text=Chart Updates").count() > 0:
+                    close_btn = page.locator(
+                        "[class*='close'], [class*='Close'], button:has-text('×'), svg"
+                    ).first
+                    # ค้นหาปุ่มปิดภายในกล่องเดียวกับคำว่า Chart Updates
+                    modal_box = page.locator("div").filter(has_text="Chart Updates").last
+                    modal_close = modal_box.locator("[class*='close'], [class*='Close'], img, svg, button").first
+                    if modal_close.count() > 0 and modal_close.is_visible():
+                        modal_close.click(force=True)
+                        page.wait_for_timeout(1000)
+                        print("[BROWSER] คลิกปิดหน้าต่าง Chart Updates สำเร็จ")
+            except Exception as e:
+                print(f"[WARN] ปิดปุ่ม X ไม่สำเร็จ: {e}")
+
+            # 2. บังคับซ่อน Modal / Backdrop สีดำทั้งหมดด้วย JavaScript (กันเหนียว 100%)
+            try:
+                page.evaluate("""
+                    document.querySelectorAll('[class*="modal"], [class*="dialog"], [class*="popup"], [class*="mask"], [class*="overlay"]').forEach(el => {
+                        if (el.innerText && el.innerText.includes('Chart Updates')) {
+                            el.style.display = 'none';
+                        }
+                    });
+                    // ซ่อนฉากหลังสีดำทึบ (Backdrop) ที่บังหน้าจอ
+                    document.querySelectorAll('div').forEach(el => {
+                        const style = window.getComputedStyle(el);
+                        if (style.position === 'fixed' && parseInt(style.zIndex || '0') > 100) {
+                            el.style.display = 'none';
+                        }
+                    });
+                """)
                 page.wait_for_timeout(500)
             except Exception:
                 pass
 
-            # ตรวจสอบให้แน่ใจว่าเลือกแท็บ Order Book อยู่ (เผื่อหน้าเว็บเปิดแท็บอื่น)
+            # 3. ตรวจสอบให้แน่ใจว่าเลือกแท็บ Order Book อยู่
             try:
                 ob_btn = page.get_by_text("Order Book", exact=True).first
                 if ob_btn.is_visible():
@@ -57,146 +63,15 @@ def capture_fastbull_full_first_view(url, output_path):
             except Exception:
                 pass
 
-            # บังคับเลื่อนหน้าจอกลับไปบนสุด (ตำแหน่งหน้าแรก 0, 0)
+            # 4. เลื่อนขึ้นบนสุดและแคปภาพเต็มหน้าแรก
             page.evaluate("window.scrollTo(0, 0)")
             page.wait_for_timeout(1500)
 
-            # แคปภาพเต็มหน้าจอแรก (ไม่ใช้ clip ตัดส่วนใดออก)
             page.screenshot(path=output_path, full_page=False)
-            print(f"[BROWSER] แคปภาพเต็มหน้าแรกสำเร็จ -> {output_path}")
+            print(f"[BROWSER] แคปภาพเต็มหน้าแรกแบบไม่มี Pop-up บังสำเร็จ -> {output_path}")
 
             browser.close()
             return True
     except Exception as e:
         print(f"[ERROR] แคปหน้าจอ FastBull ไม่สำเร็จ: {e}")
         return False
-
-
-# ==========================================
-# 3. ส่งรูปภาพให้ Gemini อ่านตัวเลขและตีความ
-# ==========================================
-def analyze_screenshot_with_gemini(image_path):
-    if not GEMINI_API_KEY:
-        print("[WARN] ไม่พบ GEMINI_API_KEY")
-        return None
-
-    client = genai.Client(api_key=GEMINI_API_KEY)
-    with open(image_path, "rb") as f:
-        image_bytes = f.read()
-
-    prompt = """
-คุณคือนักวิเคราะห์ Order Book และสภาพคล่องทองคำ (XAUUSD) ของระบบ TOPTEN
-จากภาพหน้าจอ FastBull Order Book (ตาราง Open Orders และ Open Positions ตรงกลางขวาของภาพ) กรุณาอ่านตัวเลขราคาจริงจากแกนกลางตารางและตีความแผนเทรดภาษาไทย:
-1. ระบุราคาปัจจุบันที่แสดงในแถบสีเขียวของตาราง Order Book (current_price)
-2. ฟันธงทิศทางระยะสั้นจากสภาพคล่อง (verdict): เลือก "ขึ้น (Bullish) 🟢" หรือ "ลง (Bearish) 🔴"
-3. วิเคราะห์ Open Orders & Open Positions (liquidity_analysis): ชี้โซน Buy Stop / Sell Stop และต้นทุน Buy/Sell (Profit/Loss) ที่กระจุกตัวหนาแน่นพร้อมตัวเลขราคาจริงจากแกนตาราง
-4. สรุปโซนราคาสำคัญและแผนรับมือ 2-3 ข้อ (action_plan)
-
-ตอบกลับเฉพาะ JSON โครงสร้างนี้เท่านั้น:
-{
-  "current_price": "เช่น $3,732.06",
-  "verdict": "ลง (Bearish) 🔴",
-  "liquidity_analysis": "• โซนบน: ...\\n• โซนล่าง: ...",
-  "action_plan": "• แผน 1: ...\\n• แผน 2: ..."
-}
-"""
-    try:
-        resp = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=[
-                types.Part.from_bytes(data=image_bytes, mime_type="image/png"),
-                prompt,
-            ],
-            config=types.GenerateContentConfig(response_mime_type="application/json"),
-        )
-        return json.loads(resp.text)
-    except Exception as e:
-        print(f"[ERROR] Gemini วิเคราะห์ภาพไม่สำเร็จ: {e}")
-        return None
-
-
-# ==========================================
-# 4. ส่งผลสรุป + แนบภาพเต็มหน้าแรกเข้า Discord
-# ==========================================
-def send_to_discord_with_image(analysis, image_path):
-    if not DISCORD_OB_WEBHOOK_URL:
-        print("[WARN] ยังไม่ได้ตั้งค่า DISCORD_OB_WEBHOOK_URL")
-        return
-
-    verdict = analysis.get("verdict", "ลง (Bearish) 🔴")
-    color = 3066993 if "ขึ้น" in verdict or "Bullish" in verdict else 15158332
-
-    embed_payload = {
-        "username": "TOPTEN ORDERBOOK",
-        "embeds": [
-            {
-                "title": f"📊 วิเคราะห์ Order Book ทองคำ (XAUUSD) — {analysis.get('current_price', '')}",
-                "description": f"**มุมมองสภาพคล่อง: {verdict}**\n🔗 [เปิดหน้า FastBull Order Book]({TARGET_URL})",
-                "color": color,
-                "image": {"url": f"attachment://{os.path.basename(image_path)}"},
-                "fields": [
-                    {
-                        "name": "🔍 วิเคราะห์ Open Orders & Positions",
-                        "value": str(analysis.get("liquidity_analysis", "-"))[:1020],
-                        "inline": False,
-                    },
-                    {
-                        "name": "🎯 โซนสำคัญ & แผนเทรด",
-                        "value": str(analysis.get("action_plan", "-"))[:1020],
-                        "inline": False,
-                    },
-                ],
-                "footer": {
-                    "text": f"TOPTEN ORDERBOOK • อัปเดตเวลา {datetime.now(TZ_BANGKOK).strftime('%H:%M น.')}",
-                },
-            }
-        ],
-    }
-
-    try:
-        with open(image_path, "rb") as img_file:
-            files = {
-                "file": (os.path.basename(image_path), img_file, "image/png"),
-                "payload_json": (None, json.dumps(embed_payload)),
-            }
-            r = requests.post(DISCORD_OB_WEBHOOK_URL, files=files, timeout=25)
-            r.raise_for_status()
-            print(f"[DISCORD] ส่งรูปภาพและบทวิเคราะห์สำเร็จ (HTTP {r.status_code})")
-    except Exception as e:
-        print(f"[ERROR] ส่งเข้า Discord ไม่สำเร็จ: {e}")
-
-
-def run_orderbook_job():
-    print(f"[{datetime.now(TZ_BANGKOK).strftime('%H:%M:%S')}] เริ่มแคปหน้าจอ FastBull Order Book...")
-    if capture_fastbull_full_first_view(TARGET_URL, SCREENSHOT_PATH):
-        analysis = analyze_screenshot_with_gemini(SCREENSHOT_PATH)
-        if analysis:
-            send_to_discord_with_image(analysis, SCREENSHOT_PATH)
-
-
-# ==========================================
-# 5. ลูปตั้งเวลา (ทุกวันอาทิตย์ 20:10 น. และเช้าวันจันทร์–ศุกร์ 07:05 น.)
-# ==========================================
-def main():
-    print("🚀 ระบบ TOPTEN ORDERBOOK เริ่มทำงาน...")
-    last_sent_slot = None
-
-    if TEST_ON_START:
-        run_orderbook_job()
-
-    while True:
-        now = datetime.now(TZ_BANGKOK)
-        slot_key = now.strftime("%Y-%m-%d-%H")
-
-        is_sunday_night = (now.weekday() == 6 and now.hour == 20 and 10 <= now.minute < 15)
-        is_weekday_morning = (now.weekday() < 5 and now.hour == 7 and 5 <= now.minute < 10)
-
-        if (is_sunday_night or is_weekday_morning) and last_sent_slot != slot_key:
-            run_orderbook_job()
-            last_sent_slot = slot_key
-
-        time.sleep(30)
-
-
-if __name__ == "__main__":
-    main()

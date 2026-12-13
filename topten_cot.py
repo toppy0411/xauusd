@@ -17,7 +17,11 @@ sys.stdout.reconfigure(line_buffering=True)
 DISCORD_COT_WEBHOOK_URL = os.getenv("DISCORD_COT_WEBHOOK_URL") or os.getenv("DISCORD_WEBHOOK_URL", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 COT_URL = os.getenv("COT_URL", "https://www.tradingster.com/cot/futures/disagg/088691")
-TEST_ON_START = os.getenv("TEST_ON_START", "false").lower() == "true"
+
+# รองรับทั้ง TEST_ON_START และ TEST_COT_ON_START
+TEST_ON_START = (
+    os.getenv("TEST_ON_START") or os.getenv("TEST_COT_ON_START") or "false"
+).lower() == "true"
 
 TZ_BANGKOK = ZoneInfo("Asia/Bangkok")
 COT_SCREENSHOT_PATH = "tradingster_gold_disagg_table.png"

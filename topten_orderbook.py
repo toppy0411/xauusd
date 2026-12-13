@@ -106,14 +106,14 @@ def capture_fastbull_cropped(url, output_path):
 
 
 # ==========================================
-# 3. ส่งรูปภาพให้ Gemini อ่านตัวเลขและตีความ
+# 3. ส่งรูปภาพให้ Gemini อ่านตัวเลขและตีความ (เน้นคำว่า limit เป็นหลัก)
 # ==========================================
 def analyze_screenshot_with_gemini(image_path):
     fallback = {
         "current_price": "XAUUSD",
         "verdict": "อัปเดตข้อมูลล่าสุด 📊",
         "liquidity_analysis": "• อ่านค่า Open Orders (ซ้าย) และ Open Positions (ขวา) จากภาพด้านล่าง",
-        "action_plan": "• สังเกตแถบสีเขียว/แดงหนาแน่นเพื่อดูจุดสะสม Stop Loss และ Take Profit"
+        "action_plan": "• สังเกตโซน Buy Limit และ Sell Limit ที่กระจุกตัวหนาแน่นเพื่อดูแนวรับแนวต้าน"
     }
     if not GEMINI_API_KEY:
         print("[WARN] ไม่พบ GEMINI_API_KEY ใน Railway Variables", flush=True)
@@ -125,18 +125,18 @@ def analyze_screenshot_with_gemini(image_path):
 
     prompt = """
 คุณคือนักวิเคราะห์ Order Book และสภาพคล่องทองคำ (XAUUSD) ของระบบ TOPTEN
-จากภาพหน้าจอตาราง Open Orders (ซ้าย) และ Open Positions (ขวา) นี้ กรุณาอ่านตัวเลขราคาจริงจากแกนกลางตารางและตีความแผนเทรดภาษาไทย:
+จากภาพหน้าจอตาราง Open Orders (ซ้าย) และ Open Positions (ขวา) นี้ กรุณาอ่านตัวเลขราคาจริงจากแกนกลางตารางและตีความแผนเทรดภาษาไทย โดยเน้นคำว่า "limit" (Buy Limit / Sell Limit) เป็นหลัก:
 1. ระบุราคาปัจจุบันที่แสดงในแถบสีเขียวของตาราง Order Book (current_price) เช่น "$3,732.06"
 2. ฟันธงทิศทางระยะสั้นจากสภาพคล่อง (verdict): เลือก "ขึ้น (Bullish) 🟢" หรือ "ลง (Bearish) 🔴"
-3. วิเคราะห์ Open Orders & Open Positions (liquidity_analysis): ชี้โซน Buy Stop / Sell Stop และต้นทุน Buy/Sell (Profit/Loss) ที่กระจุกตัวหนาแน่นพร้อมตัวเลขราคาจริงจากแกนตาราง
-4. สรุปโซนราคาสำคัญและแผนรับมือ 2 ข้อ (action_plan)
+3. วิเคราะห์ Open Orders & Open Positions (liquidity_analysis): อธิบายโดยใช้คำว่า limit (Buy Limit / Sell Limit) เป็นหลัก ชี้โซนวาง limit รอซื้อด้านล่างและโซนวาง limit รอขายด้านบน รวมถึงความหนาแน่นของ Profit/Loss ใน Open Positions พร้อมตัวเลขราคาจริงจากแกนตาราง
+4. สรุปโซนราคาสำคัญและแผนตั้ง limit รับมือ 2 ข้อ (action_plan)
 
 ตอบกลับเฉพาะ JSON โครงสร้างนี้เท่านั้น:
 {
   "current_price": "$3,732.06",
   "verdict": "ขึ้น (Bullish) 🟢",
-  "liquidity_analysis": "• Open Positions: ...\\n• Open Orders: ...",
-  "action_plan": "• แผน 1: ...\\n• แผน 2: ..."
+  "liquidity_analysis": "• Open Orders (โซน limit): ...\\n• Open Positions: ...",
+  "action_plan": "• แผน 1 (Buy Limit): ...\\n• แผน 2 (Sell Limit): ..."
 }
 """
     for model_name in ["gemini-2.5-flash", "gemini-3.5-flash-lite"]:
@@ -163,7 +163,7 @@ def analyze_screenshot_with_gemini(image_path):
 
 
 # ==========================================
-# 4. ส่งผลสรุป + แนบภาพที่ตัดขอบแล้วเข้า Discord
+# 4. ส่งผลสรุป + แนบภาพเข้า Discord (ไม่มีลิงก์เชื่อมเว็บไซต์)
 # ==========================================
 def send_to_discord_with_image(analysis, image_path):
     if not DISCORD_OB_WEBHOOK_URL:
@@ -178,7 +178,7 @@ def send_to_discord_with_image(analysis, image_path):
         "embeds": [
             {
                 "title": f"📊 วิเคราะห์ Order Book ทองคำ (XAUUSD) — {analysis.get('current_price', '')}",
-                "description": f"**มุมมองสภาพคล่อง: {verdict}**\n🔗 [เปิดหน้า FastBull Order Book]({TARGET_URL})",
+                "description": f"**มุมมองสภาพคล่อง: {verdict}**",
                 "color": color,
                 "image": {"url": f"attachment://{os.path.basename(image_path)}"},
                 "fields": [
@@ -223,25 +223,28 @@ def run_orderbook_job():
 
 
 # ==========================================
-# 5. ลูปตั้งเวลา (ทุกวันอาทิตย์ 20:10 น. และเช้าวันจันทร์–ศุกร์ 07:05 น.)
+# 5. ลูปตั้งเวลา (วันละครั้ง: จันทร์–ศุกร์ 07:00 น. และวันอาทิตย์ 20:10 น.)
 # ==========================================
 def main():
     print("🚀 ระบบ TOPTEN ORDERBOOK เริ่มทำงาน...", flush=True)
-    last_sent_slot = None
+    last_sent_date = None
 
     if TEST_ON_START:
         run_orderbook_job()
 
     while True:
         now = datetime.now(TZ_BANGKOK)
-        slot_key = now.strftime("%Y-%m-%d-%H")
+        today_str = now.strftime("%Y-%m-%d")
 
+        # วันจันทร์ - ศุกร์ เวลา 07:00 น. (เช็กช่วง 07:00 - 07:04 น. และส่งแค่วันละ 1 ครั้ง)
+        is_weekday_morning = (now.weekday() < 5 and now.hour == 7 and now.minute < 5)
+
+        # วันอาทิตย์ เวลา 20:10 น. (เช็กช่วง 20:10 - 20:14 น. และส่งแค่วันละ 1 ครั้ง)
         is_sunday_night = (now.weekday() == 6 and now.hour == 20 and 10 <= now.minute < 15)
-        is_weekday_morning = (now.weekday() < 5 and now.hour == 7 and 5 <= now.minute < 10)
 
-        if (is_sunday_night or is_weekday_morning) and last_sent_slot != slot_key:
+        if (is_weekday_morning or is_sunday_night) and last_sent_date != today_str:
             run_orderbook_job()
-            last_sent_slot = slot_key
+            last_sent_date = today_str
 
         time.sleep(30)
 

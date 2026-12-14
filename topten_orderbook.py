@@ -125,7 +125,7 @@ def analyze_screenshot_with_gemini(image_path):
 
     prompt = """
 คุณคือนักวิเคราะห์ Order Book และสภาพคล่องทองคำ (XAUUSD) ของระบบ TOPTEN
-จากภาพหน้าจอตาราง Open Orders (ซ้าย) และ Open Positions (ขวา) นี้ กรุณาอ่านตัวเลขราคาจริงจากแกนกลางตารางและตีความแผนเทรดภาษาไทย โดยเน้นคำว่า "limit" (Buy Limit / Sell Limit) เป็นหลัก:
+จากภาพหน้าจอตาราง Open Orders (ซ้าย) และ Open Positions (ขวา) นี้ กรุณาอ่านตัวเลขราคาจริงจากแกนกลางตารางและตีความแผนเทรดภาษาไทย โดยเน้นคำว่า "limit" (Buy Limit / Sell Limit) เป็นหลัก (ห้ามใส่ลิงก์เว็บไซต์ใดๆ):
 1. ระบุราคาปัจจุบันที่แสดงในแถบสีเขียวของตาราง Order Book (current_price) เช่น "$3,732.06"
 2. ฟันธงทิศทางระยะสั้นจากสภาพคล่อง (verdict): เลือก "ขึ้น (Bullish) 🟢" หรือ "ลง (Bearish) 🔴"
 3. วิเคราะห์ Open Orders & Open Positions (liquidity_analysis): อธิบายโดยใช้คำว่า limit (Buy Limit / Sell Limit) เป็นหลัก ชี้โซนวาง limit รอซื้อด้านล่างและโซนวาง limit รอขายด้านบน รวมถึงความหนาแน่นของ Profit/Loss ใน Open Positions พร้อมตัวเลขราคาจริงจากแกนตาราง
@@ -223,28 +223,28 @@ def run_orderbook_job():
 
 
 # ==========================================
-# 5. ลูปตั้งเวลา (วันละครั้ง: จันทร์–ศุกร์ 07:00 น. และวันอาทิตย์ 20:10 น.)
+# 5. ลูปตั้งเวลา (จันทร์–ศุกร์ เวลา 00:05, 06:05, 15:05, 20:05 น.)
 # ==========================================
 def main():
-    print("🚀 ระบบ TOPTEN ORDERBOOK เริ่มทำงาน...", flush=True)
-    last_sent_date = None
+    print("🚀 ระบบ TOPTEN ORDERBOOK เริ่มทำงาน (จันทร์-ศุกร์ 00:05, 06:05, 15:05, 20:05 น.)...", flush=True)
+    last_sent_slot = None
 
     if TEST_ON_START:
         run_orderbook_job()
 
+    target_hours = {0, 6, 15, 20}
+
     while True:
         now = datetime.now(TZ_BANGKOK)
-        today_str = now.strftime("%Y-%m-%d")
+        slot_key = now.strftime("%Y-%m-%d-%H")
 
-        # วันจันทร์ - ศุกร์ เวลา 07:00 น. (เช็กช่วง 07:00 - 07:04 น. และส่งแค่วันละ 1 ครั้ง)
-        is_weekday_morning = (now.weekday() < 5 and now.hour == 7 and now.minute < 5)
+        # วันจันทร์ (0) - วันศุกร์ (4) ในชั่วโมง 00, 06, 15, 20 ช่วงนาทีที่ 05 - 09
+        is_weekday = now.weekday() < 5
+        is_target_time = (now.hour in target_hours) and (5 <= now.minute < 10)
 
-        # วันอาทิตย์ เวลา 20:10 น. (เช็กช่วง 20:10 - 20:14 น. และส่งแค่วันละ 1 ครั้ง)
-        is_sunday_night = (now.weekday() == 6 and now.hour == 20 and 10 <= now.minute < 15)
-
-        if (is_weekday_morning or is_sunday_night) and last_sent_date != today_str:
+        if is_weekday and is_target_time and last_sent_slot != slot_key:
             run_orderbook_job()
-            last_sent_date = today_str
+            last_sent_slot = slot_key
 
         time.sleep(30)
 

@@ -89,8 +89,9 @@ def get_high_impact_usd_news(force=False):
                 filtered.append({
                     "title": item.get("title", "Unknown Event"),
                     "time_bkk": dt_bkk,
-                    "forecast": item.get("forecast") or "-",
-                    "previous": item.get("previous") or "-",
+                    "actual": str(item.get("actual") or "").strip(),
+                    "forecast": str(item.get("forecast") or "-").strip(),
+                    "previous": str(item.get("previous") or "-").strip(),
                 })
             except Exception as e:
                 print(f"[WARN] แปลงเวลาข่าวผิดพลาด: {e}")
@@ -120,6 +121,13 @@ def format_verdict_with_arrow(direction):
     if d == "ขึ้น":
         return "ขึ้น (Bullish) ⬆️"
     return "ลง (Bearish) ⬇️"
+
+
+def format_verdict_no_arrow(direction):
+    d = normalize_direction(direction)
+    if d == "ขึ้น":
+        return "ขึ้น (Bullish)"
+    return "ลง (Bearish)"
 
 
 def call_gemini_json(prompt, retries_per_model=2):
@@ -261,7 +269,7 @@ def analyze_gold_direction(news_list):
 
 
 def analyze_weekly_news(news_list):
-    """ฟันธงภาพรวมพร้อมลูกศร (ไม่มีเหตุผล) และทิศทางรายข่าวพร้อมวงกลมสี (ไม่มีลูกศร)"""
+    """ฟันธงภาพรวมสัปดาห์ (ไม่เอาลูกศร) และทิศทางรายข่าว (ไม่เอาวงกลมสี)"""
     default_dir = "ลง"
     fallback = {
         "overall_direction": default_dir,
@@ -341,6 +349,51 @@ Forecast: {news_item['forecast']} | Previous: {news_item['previous']}
     return default_dir
 
 
+def analyze_post_news_result(news_item):
+    """วิเคราะห์ผลลัพธ์ของข่าวที่เพิ่งประกาศเสร็จ (แจ้งเตือนหลังข่าวออก 1 นาที)"""
+    actual_str = news_item.get("actual") or "รอตัวเลขจริง"
+    forecast_str = news_item.get("forecast") or "-"
+    previous_str = news_item.get("previous") or "-"
+
+    fallback = {
+        "direction": "ลง",
+        "summary": f"ตัวเลขจริง (Actual): `{actual_str}` เทียบคาดการณ์ `{forecast_str}` (ครั้งก่อน `{previous_str}`) ส่งผลต่อค่าเงินดอลลาร์และบอนด์ยีลด์ที่กดดันราคาทองคำ XAUUSD ในระยะสั้น",
+    }
+
+    if not GEMINI_API_KEY:
+        return fallback
+
+    prompt = f"""
+คุณคือนักวิเคราะห์ข่าวเศรษฐกิจของระบบ TOPTEN NEWS สำหรับสินทรัพย์ XAUUSD (ทองคำ)
+ข่าวเพิ่งประกาศเมื่อ 1 นาทีที่ผ่านมา:
+- ชื่อข่าว: {news_item['title']} (USD High Impact)
+- เวลาประกาศ (ไทย): {news_item['time_bkk'].strftime('%d/%m %H:%M น.')}
+- ตัวเลขจริง (Actual): {actual_str}
+- คาดการณ์ (Forecast): {forecast_str}
+- ครั้งก่อน (Previous): {previous_str}
+
+คำสั่ง:
+1. ระบุทิศทางผลกระทบต่อ XAUUSD ("direction"): เลือกเพียง "ขึ้น" หรือ "ลง"
+2. วิเคราะห์ผลลัพธ์ของข่าวที่เกิดขึ้น ("summary"): สรุปสั้นกระชับ 2-3 ประโยค อธิบายว่าตัวเลขจริงเทียบกับคาดการณ์และครั้งก่อนเป็นอย่างไร และส่งผลต่อดอลลาร์/ยีลด์/ราคาทองคำ XAUUSD อย่างไร (หาก Actual ยังว่าง ให้วิเคราะห์ตามตัวเลขคาดการณ์และบริบทข่าว)
+
+ตอบกลับเป็น JSON โครงสร้างนี้เท่านั้น:
+{{
+  "direction": "ลง",
+  "summary": "คำวิเคราะห์ผลลัพธ์ของข่าวต่อ XAUUSD"
+}}
+"""
+    data = call_gemini_json(prompt, retries_per_model=2)
+    if not isinstance(data, dict):
+        return fallback
+
+    d = normalize_direction(data.get("direction", "ลง"))
+    summary_txt = str(data.get("summary") or "").strip() or fallback["summary"]
+    return {
+        "direction": d,
+        "summary": summary_txt,
+    }
+
+
 # ==========================================
 # 5. ส่งข้อความเข้า DISCORD WEBHOOK
 # ==========================================
@@ -414,7 +467,7 @@ def send_morning_card(news_list, analysis):
 
 def send_sunday_weekly_card(news_list, weekly_analysis):
     overall_dir = normalize_direction(weekly_analysis.get("overall_direction", "ลง"))
-    verdict_txt = format_verdict_with_arrow(overall_dir)
+    verdict_txt = format_verdict_no_arrow(overall_dir)
     color = 3066993 if overall_dir == "ขึ้น" else 15158332
 
     impacts = weekly_analysis.get("news_impacts", [])
@@ -425,10 +478,9 @@ def send_sunday_weekly_card(news_list, weekly_analysis):
         lines = []
         for n in news_list:
             d = impact_by_title.get(n["title"], overall_dir)
-            badge = dir_badge(d)
             day_th = thai_days[n["time_bkk"].weekday()]
             lines.append(
-                f"• **{day_th} {n['time_bkk'].strftime('%d/%m %H:%M น.')}** — {n['title']} {d} {badge}"
+                f"• **{day_th} {n['time_bkk'].strftime('%d/%m %H:%M น.')}** — {n['title']} {d}"
             )
         lines_str = "\n".join(lines)[:1020]
     else:
@@ -439,7 +491,7 @@ def send_sunday_weekly_card(news_list, weekly_analysis):
         "embeds": [
             {
                 "title": "🗓️ สรุปข่าวแรง USD สัปดาห์หน้า (High Impact)",
-                "description": f"**ฟันธงทิศทางทองคำ: {verdict_txt}**",
+                "description": f"**ฟันธงทิศทางทองคำภาพรวม: {verdict_txt}**",
                 "color": color,
                 "fields": [
                     {
@@ -467,14 +519,57 @@ def send_pre_news_alert(news_item, direction):
     post_discord(payload)
 
 
+def send_post_news_analysis(news_item, result):
+    d = normalize_direction(result.get("direction", "ลง"))
+    badge = dir_badge(d)
+    color = 3066993 if d == "ขึ้น" else 15158332
+    actual_display = news_item.get("actual") or "รอตัวเลขจริง"
+    forecast_display = news_item.get("forecast") or "-"
+    previous_display = news_item.get("previous") or "-"
+    summary_str = str(result.get("summary") or "-")[:1020]
+
+    payload = {
+        "username": "TOPTEN NEWS",
+        "embeds": [
+            {
+                "title": f"📊 ผลลัพธ์ข่าว USD: {news_item['title']} ({d} {badge})",
+                "description": summary_str,
+                "color": color,
+                "fields": [
+                    {
+                        "name": "Actual (จริง)",
+                        "value": f"`{actual_display}`",
+                        "inline": True,
+                    },
+                    {
+                        "name": "Forecast (คาดการณ์)",
+                        "value": f"`{forecast_display}`",
+                        "inline": True,
+                    },
+                    {
+                        "name": "Previous (ครั้งก่อน)",
+                        "value": f"`{previous_display}`",
+                        "inline": True,
+                    },
+                ],
+                "footer": {
+                    "text": f"TOPTEN NEWS • วิเคราะห์หลังข่าวออก 1 นาที ({news_item['time_bkk'].strftime('%H:%M น.')})",
+                },
+            }
+        ],
+    }
+    post_discord(payload)
+
+
 # ==========================================
-# 6. ลูปหลัก (07:00 น. + ก่อนข่าว 5 นาที + อาทิตย์ 20:00 น.)
+# 6. ลูปหลัก (07:00 น. + ก่อนข่าว 5 นาที + หลังข่าว 1 นาที + อาทิตย์ 20:00 น.)
 # ==========================================
 def main():
     print("🚀 ระบบ TOPTEN NEWS เริ่มทำงานแบบสแตนด์อโลน...")
     last_morning_date = None
     last_sunday_weekly_date = None
-    notified_events = set()
+    pre_notified_events = set()
+    post_notified_events = set()
 
     news_now = get_high_impact_usd_news(force=True)
 
@@ -482,6 +577,7 @@ def main():
         sample_news = news_now[:5] if news_now else [{
             "title": "CPI m/m (Sample Test)",
             "time_bkk": datetime.now(TZ_BANGKOK) + timedelta(hours=6),
+            "actual": "",
             "forecast": "0.3%",
             "previous": "0.3%",
         }]
@@ -508,15 +604,31 @@ def main():
         # 2. แจ้งเตือนล่วงหน้า 5 นาทีก่อนข่าวออก
         all_news = get_high_impact_usd_news()
         for n in all_news:
-            diff_seconds = (n["time_bkk"] - now).total_seconds()
+            diff_to_release = (n["time_bkk"] - now).total_seconds()
             event_key = f"{n['title']}_{n['time_bkk'].isoformat()}"
-            if 240 <= diff_seconds <= 300 and event_key not in notified_events:
+            if 240 <= diff_to_release <= 300 and event_key not in pre_notified_events:
                 direction = analyze_single_news_direction(n)
                 send_pre_news_alert(n, direction)
-                notified_events.add(event_key)
+                pre_notified_events.add(event_key)
                 print(f"[{now.strftime('%H:%M:%S')}] แจ้งเตือนล่วงหน้า 5 นาที: {n['title']} ({direction})")
 
-        # 3. สรุปสัปดาห์หน้า ทุกวันอาทิตย์ เวลา 20:00 - 20:05 น.
+        # 3. แจ้งเตือนหลังข่าวออก 1 นาที (เช่น ข่าวออก 20:30 แจ้งตอน 20:31)
+        has_recent_release = any(
+            60 <= (now - n["time_bkk"]).total_seconds() <= 180
+            for n in all_news
+        )
+        live_news = get_high_impact_usd_news(force=True) if has_recent_release else all_news
+
+        for n in live_news:
+            elapsed_since_release = (now - n["time_bkk"]).total_seconds()
+            event_key = f"{n['title']}_{n['time_bkk'].isoformat()}"
+            if 60 <= elapsed_since_release <= 180 and event_key not in post_notified_events:
+                result = analyze_post_news_result(n)
+                send_post_news_analysis(n, result)
+                post_notified_events.add(event_key)
+                print(f"[{now.strftime('%H:%M:%S')}] วิเคราะห์หลังข่าวออก 1 นาที: {n['title']} ({result['direction']})")
+
+        # 4. สรุปสัปดาห์หน้า ทุกวันอาทิตย์ เวลา 20:00 - 20:05 น.
         if now.weekday() == 6 and now.hour == 20 and now.minute < 5 and last_sunday_weekly_date != today_str:
             all_news = get_high_impact_usd_news(force=True)
             next_week_end = now + timedelta(days=7)

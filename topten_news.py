@@ -22,6 +22,11 @@ FF_URLS = [
     "https://cdn-nfs.faireconomy.media/ff_calendar_thisweek.json",
 ]
 
+GEMINI_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+]
+
 TZ_BANGKOK = ZoneInfo("Asia/Bangkok")
 
 CACHED_NEWS = []
@@ -73,7 +78,7 @@ def get_high_impact_usd_news(force=False):
     events = fetch_raw_calendar()
 
     if events is None:
-        print(f"[{now.strftime('%H:%M:%S')}] ยังดึงฟีดสดไม่ได้ — จะลองใหม่อีกครั้งใน 15 นาที (ใช้ข้อมูลแคชเดิม {len(CACHED_NEWS)} รายการ)")
+        print(f"[{now.strftime('%H:%M:%S')}] ยังดึงฟีดสดไม่ได้ — จะลองใหม่อีกครั้งใน 15 นาที (ใช้แคชเดิม {len(CACHED_NEWS)} รายการ)")
         return CACHED_NEWS
 
     filtered = []
@@ -110,10 +115,6 @@ def dir_badge(direction):
     return "🟢" if normalize_direction(direction) == "ขึ้น" else "🔴"
 
 
-def dir_arrow(direction):
-    return "⬆️" if normalize_direction(direction) == "ขึ้น" else "⬇️"
-
-
 def format_verdict_with_arrow(direction):
     d = normalize_direction(direction)
     if d == "ขึ้น":
@@ -121,36 +122,37 @@ def format_verdict_with_arrow(direction):
     return "ลง (Bearish) ⬇️"
 
 
-def call_gemini_json(prompt, retries=3):
+def call_gemini_json(prompt, retries_per_model=2):
     if not GEMINI_API_KEY:
         return None
 
     client = genai.Client(api_key=GEMINI_API_KEY)
     last_err = None
 
-    for attempt in range(1, retries + 1):
-        try:
-            resp = client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.3,
-                ),
-            )
-            text = (resp.text or "").strip()
-            if text.startswith("```"):
-                lines = text.splitlines()
-                lines = [ln for ln in lines if not ln.strip().startswith("```")]
-                text = "\n".join(lines).strip()
-            return json.loads(text)
-        except Exception as e:
-            last_err = e
-            print(f"[WARN] เรียก Gemini รอบที่ {attempt}/{retries} ไม่สำเร็จ: {e}")
-            if attempt < retries:
-                time.sleep(3 * attempt)
+    for model_name in GEMINI_MODELS:
+        for attempt in range(1, retries_per_model + 1):
+            try:
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        temperature=0.3,
+                    ),
+                )
+                text = (resp.text or "").strip()
+                if text.startswith("```"):
+                    lines = text.splitlines()
+                    lines = [ln for ln in lines if not ln.strip().startswith("```")]
+                    text = "\n".join(lines).strip()
+                return json.loads(text)
+            except Exception as e:
+                last_err = e
+                print(f"[WARN] เรียก Gemini ({model_name}) รอบที่ {attempt}/{retries_per_model} ไม่สำเร็จ: {e}")
+                if attempt < retries_per_model:
+                    time.sleep(2 * attempt)
 
-    print(f"[ERROR] เรียก Gemini ล้มเหลวครบ {retries} รอบ: {last_err}")
+    print(f"[ERROR] เรียก Gemini ล้มเหลวทุกโมเดล: {last_err}")
     return None
 
 
@@ -209,7 +211,7 @@ def analyze_gold_direction(news_list):
   ]
 }}
 """
-    data = call_gemini_json(prompt, retries=3)
+    data = call_gemini_json(prompt, retries_per_model=2)
     if not isinstance(data, dict):
         return fallback_result
 
@@ -291,7 +293,7 @@ def analyze_weekly_news(news_list):
   ]
 }}
 """
-    data = call_gemini_json(prompt, retries=3)
+    data = call_gemini_json(prompt, retries_per_model=2)
     if not isinstance(data, dict):
         return fallback
 
@@ -333,7 +335,7 @@ Forecast: {news_item['forecast']} | Previous: {news_item['previous']}
   "direction": "ลง"
 }}
 """
-    data = call_gemini_json(prompt, retries=2)
+    data = call_gemini_json(prompt, retries_per_model=1)
     if isinstance(data, dict) and data.get("direction"):
         return normalize_direction(data["direction"])
     return default_dir

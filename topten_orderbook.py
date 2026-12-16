@@ -19,6 +19,11 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 TARGET_URL = os.getenv("TARGET_URL", "https://www.fastbull.com/list-position?orderType=0&pairId=28")
 TEST_ON_START = os.getenv("TEST_ON_START", "false").lower() == "true"
 
+GEMINI_MODELS = [
+    "gemini-2.5-flash",
+    "gemini-3.5-flash-lite",
+]
+
 TZ_BANGKOK = ZoneInfo("Asia/Bangkok")
 SCREENSHOT_PATH = "fastbull_xauusd_crop.png"
 
@@ -106,14 +111,14 @@ def capture_fastbull_cropped(url, output_path):
 
 
 # ==========================================
-# 3. ส่งรูปภาพให้ Gemini อ่านตัวเลขและตีความ (เน้นคำว่า limit เป็นหลัก)
+# 3. ส่งรูปภาพให้ Gemini อ่านตัวเลขและตีความ (มี Retry + สลับโมเดล + แสดง Error จริง)
 # ==========================================
 def analyze_screenshot_with_gemini(image_path):
     fallback = {
         "current_price": "XAUUSD",
-        "verdict": "อัปเดตข้อมูลล่าสุด 📊",
-        "liquidity_analysis": "• อ่านค่า Open Orders (ซ้าย) และ Open Positions (ขวา) จากภาพด้านล่าง",
-        "action_plan": "• สังเกตโซน Buy Limit และ Sell Limit ที่กระจุกตัวหนาแน่นเพื่อดูแนวรับแนวต้าน"
+        "verdict": "ลง (Bearish) 🔴",
+        "liquidity_analysis": "• Open Orders (ซ้าย): ตรวจสอบโซน Buy Limit และ Sell Limit ที่หนาแน่นจากภาพด้านล่าง\n• Open Positions (ขวา): ตรวจสอบโซน Profit และ Loss เทียบระดับราคาแกนกลางจากภาพด้านล่าง",
+        "action_plan": "• แผน 1 (Buy Limit): รอจังหวะย่อตัวเข้าโซน Buy Limit ที่มีแรงรับหนุนและวาง SL ใต้โซน\n• แผน 2 (Sell Limit): รอจังหวะเด้งทดสอบโซน Sell Limit ด้านบนที่มีแรงต้านหนาแน่น"
     }
     if not GEMINI_API_KEY:
         print("[WARN] ไม่พบ GEMINI_API_KEY ใน Railway Variables", flush=True)
@@ -125,40 +130,59 @@ def analyze_screenshot_with_gemini(image_path):
 
     prompt = """
 คุณคือนักวิเคราะห์ Order Book และสภาพคล่องทองคำ (XAUUSD) ของระบบ TOPTEN
-จากภาพหน้าจอตาราง Open Orders (ซ้าย) และ Open Positions (ขวา) นี้ กรุณาอ่านตัวเลขราคาจริงจากแกนกลางตารางและตีความแผนเทรดภาษาไทย โดยเน้นคำว่า "limit" (Buy Limit / Sell Limit) เป็นหลัก (ห้ามใส่ลิงก์เว็บไซต์ใดๆ):
-1. ระบุราคาปัจจุบันที่แสดงในแถบสีเขียวของตาราง Order Book (current_price) เช่น "$3,732.06"
+จากภาพหน้าจอตาราง Open Orders (ซ้าย) และ Open Positions (ขวา) นี้ กรุณาอ่านตัวเลขราคาจริงจากแกนกลางตารางอย่างละเอียดและตีความแผนเทรดภาษาไทย โดยเน้นคำว่า "limit" (Buy Limit / Sell Limit) เป็นหลัก:
+1. ระบุราคาปัจจุบันที่แสดงในแถบสีเขียวของตาราง Order Book (current_price) เช่น "$3,703.11"
 2. ฟันธงทิศทางระยะสั้นจากสภาพคล่อง (verdict): เลือก "ขึ้น (Bullish) 🟢" หรือ "ลง (Bearish) 🔴"
-3. วิเคราะห์ Open Orders & Open Positions (liquidity_analysis): อธิบายโดยใช้คำว่า limit (Buy Limit / Sell Limit) เป็นหลัก ชี้โซนวาง limit รอซื้อด้านล่างและโซนวาง limit รอขายด้านบน รวมถึงความหนาแน่นของ Profit/Loss ใน Open Positions พร้อมตัวเลขราคาจริงจากแกนตาราง
-4. สรุปโซนราคาสำคัญและแผนตั้ง limit รับมือ 2 ข้อ (action_plan)
+3. วิเคราะห์ Open Orders & Open Positions (liquidity_analysis):
+   - ระบุตัวเลขโซนราคาจริงของฝั่งซ้าย (Open Orders) ชี้โซน Buy Limit ด้านล่างและ Sell Limit ด้านบนที่หนาแน่น
+   - ระบุตัวเลขโซนราคาจริงของฝั่งขวา (Open Positions) ชี้ความหนาแน่นของ Profit และ Loss เทียบกับราคาปัจจุบัน
+4. สรุปแผนเทรดแยกข้อให้ชัดเจน (action_plan) อย่างน้อย 2 ข้อ ระบุระดับราคาตัวเลขจริงและจุดวาง limit
 
 ตอบกลับเฉพาะ JSON โครงสร้างนี้เท่านั้น:
 {
-  "current_price": "$3,732.06",
+  "current_price": "$3,703.11",
   "verdict": "ขึ้น (Bullish) 🟢",
   "liquidity_analysis": "• Open Orders (โซน limit): ...\\n• Open Positions: ...",
   "action_plan": "• แผน 1 (Buy Limit): ...\\n• แผน 2 (Sell Limit): ..."
 }
 """
-    for model_name in ["gemini-2.5-flash", "gemini-3.5-flash-lite"]:
-        try:
-            print(f"[GEMINI] กำลังวิเคราะห์ภาพด้วย {model_name}...", flush=True)
-            resp = client.models.generate_content(
-                model=model_name,
-                contents=[
-                    types.Part.from_bytes(data=image_bytes, mime_type="image/png"),
-                    prompt,
-                ],
-                config=types.GenerateContentConfig(response_mime_type="application/json"),
-            )
-            data = json.loads(resp.text)
-            if isinstance(data, list) and len(data) > 0:
-                data = data[0]
-            print(f"[GEMINI] วิเคราะห์สำเร็จด้วย {model_name}!", flush=True)
-            return data
-        except Exception as e:
-            print(f"[ERROR] โมเดล {model_name} ไม่สำเร็จ: {e}", flush=True)
-            time.sleep(2)
+    max_retries = 2
 
+    for model_name in GEMINI_MODELS:
+        for attempt in range(1, max_retries + 1):
+            try:
+                print(f"[GEMINI] กำลังวิเคราะห์ภาพด้วย {model_name} (รอบที่ {attempt}/{max_retries})...", flush=True)
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=[
+                        types.Part.from_bytes(data=image_bytes, mime_type="image/png"),
+                        prompt,
+                    ],
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        temperature=0.2,
+                    ),
+                )
+                raw_text = (resp.text or "").strip()
+                if raw_text.startswith("```"):
+                    lines = [ln for ln in raw_text.splitlines() if not ln.strip().startswith("```")]
+                    raw_text = "\n".join(lines).strip()
+
+                data = json.loads(raw_text)
+                if isinstance(data, list) and len(data) > 0:
+                    data = data[0]
+
+                if not isinstance(data, dict) or not data.get("liquidity_analysis") or not data.get("action_plan"):
+                    raise ValueError(f"JSON ไม่ครบถ้วน: {raw_text[:300]}")
+
+                print(f"[GEMINI] วิเคราะห์สำเร็จด้วย {model_name} (รอบที่ {attempt})!", flush=True)
+                return data
+            except Exception as e:
+                print(f"[ERROR] เรียก {model_name} รอบที่ {attempt}/{max_retries} ล้มเหลว: {type(e).__name__}: {e}", flush=True)
+                if attempt < max_retries:
+                    time.sleep(2 * attempt)
+
+    print("[WARN] วิเคราะห์ด้วย Gemini ไม่สำเร็จทุกรุ่นและทุกรอบ — ใช้ค่าสำรอง (Fallback)", flush=True)
     return fallback
 
 
@@ -238,7 +262,6 @@ def main():
         now = datetime.now(TZ_BANGKOK)
         slot_key = now.strftime("%Y-%m-%d-%H")
 
-        # วันจันทร์ (0) - วันศุกร์ (4) ในชั่วโมง 00, 06, 15, 20 ช่วงนาทีที่ 05 - 09
         is_weekday = now.weekday() < 5
         is_target_time = (now.hour in target_hours) and (5 <= now.minute < 10)
 

@@ -17,6 +17,11 @@ DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 TEST_ON_START = os.getenv("TEST_ON_START", "false").lower() == "true"
 
+# ระยะเวลารอสูงสุดหลังข่าวออกก่อนยอมแพ้ (วินาที) ค่าเริ่มต้น 3600 = 1 ชม.
+POST_WAIT_MAX_SECONDS = int(os.getenv("POST_WAIT_MAX_SECONDS", "3600"))
+# เว้นระยะบังคับดึงฟีดสดขั้นต่ำระหว่างรอบรอ Actual (วินาที)
+POST_POLL_INTERVAL_SECONDS = int(os.getenv("POST_POLL_INTERVAL_SECONDS", "60"))
+
 FF_URLS = [
     "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
     "https://cdn-nfs.faireconomy.media/ff_calendar_thisweek.json",
@@ -61,7 +66,7 @@ def fetch_raw_calendar():
     return None
 
 
-def get_high_impact_usd_news(force=False):
+def get_high_impact_usd_news(force=False, min_attempt_interval=900):
     global CACHED_NEWS, LAST_SUCCESS_FETCH, LAST_ATTEMPT_FETCH
     now = datetime.now(TZ_BANGKOK)
 
@@ -70,7 +75,7 @@ def get_high_impact_usd_news(force=False):
             return CACHED_NEWS
 
     if not force and LAST_ATTEMPT_FETCH is not None:
-        if (now - LAST_ATTEMPT_FETCH).total_seconds() < 900:
+        if (now - LAST_ATTEMPT_FETCH).total_seconds() < min_attempt_interval:
             return CACHED_NEWS
 
     LAST_ATTEMPT_FETCH = now
@@ -78,7 +83,10 @@ def get_high_impact_usd_news(force=False):
     events = fetch_raw_calendar()
 
     if events is None:
-        print(f"[{now.strftime('%H:%M:%S')}] ยังดึงฟีดสดไม่ได้ — จะลองใหม่อีกครั้งใน 15 นาที (ใช้แคชเดิม {len(CACHED_NEWS)} รายการ)")
+        print(
+            f"[{now.strftime('%H:%M:%S')}] ยังดึงฟีดสดไม่ได้ — จะลองใหม่อีกครั้งในภายหลัง "
+            f"(ใช้แคชเดิม {len(CACHED_NEWS)} รายการ)"
+        )
         return CACHED_NEWS
 
     filtered = []
@@ -102,6 +110,10 @@ def get_high_impact_usd_news(force=False):
     return CACHED_NEWS
 
 
+def make_event_key(news_item):
+    return f"{news_item['title']}_{news_item['time_bkk'].isoformat()}"
+
+
 # ==========================================
 # 3. ช่วยจัดรูปแบบทิศทาง / วงกลมสี / ลูกศร
 # ==========================================
@@ -110,6 +122,15 @@ def normalize_direction(raw_val):
     if any(k in s for k in ["ขึ้น", "Bullish", "🟢"]):
         return "ขึ้น"
     return "ลง"
+
+
+def normalize_comparison(raw_val):
+    s = str(raw_val or "").strip().lower()
+    if any(k in s for k in ["สูงกว่าคาด", "beat", "above", "higher", "stronger"]):
+        return "สูงกว่าคาด"
+    if any(k in s for k in ["ต่ำกว่าคาด", "miss", "below", "lower", "weaker"]):
+        return "ต่ำกว่าคาด"
+    return "ตามคาด"
 
 
 def dir_badge(direction):
@@ -350,14 +371,18 @@ Forecast: {news_item['forecast']} | Previous: {news_item['previous']}
 
 
 def analyze_post_news_result(news_item):
-    """วิเคราะห์ผลลัพธ์ของข่าวที่เพิ่งประกาศเสร็จ (แจ้งเตือนหลังข่าวออก 1 นาที)"""
-    actual_str = news_item.get("actual") or "รอตัวเลขจริง"
-    forecast_str = news_item.get("forecast") or "-"
-    previous_str = news_item.get("previous") or "-"
+    """วิเคราะห์ผลลัพธ์ของข่าวหลังได้ตัวเลข Actual จริง โดยเทียบกับ Forecast และ Previous"""
+    actual_str = str(news_item.get("actual") or "").strip()
+    forecast_str = str(news_item.get("forecast") or "-").strip()
+    previous_str = str(news_item.get("previous") or "-").strip()
 
     fallback = {
+        "comparison": "ตามคาด",
         "direction": "ลง",
-        "summary": f"ตัวเลขจริง (Actual): `{actual_str}` เทียบคาดการณ์ `{forecast_str}` (ครั้งก่อน `{previous_str}`) ส่งผลต่อค่าเงินดอลลาร์และบอนด์ยีลด์ที่กดดันราคาทองคำ XAUUSD ในระยะสั้น",
+        "summary": (
+            f"ผลจริง `{actual_str}` เทียบคาดการณ์ `{forecast_str}` (ครั้งก่อน `{previous_str}`) "
+            f"ส่งผลต่อค่าเงินดอลลาร์และบอนด์ยีลด์ที่กดดันราคาทองคำ XAUUSD ในระยะสั้น"
+        ),
     }
 
     if not GEMINI_API_KEY:
@@ -365,30 +390,34 @@ def analyze_post_news_result(news_item):
 
     prompt = f"""
 คุณคือนักวิเคราะห์ข่าวเศรษฐกิจของระบบ TOPTEN NEWS สำหรับสินทรัพย์ XAUUSD (ทองคำ)
-ข่าวเพิ่งประกาศเมื่อ 1 นาทีที่ผ่านมา:
-- ชื่อข่าว: {news_item['title']} (USD High Impact)
+ข่าว USD (High Impact) ประกาศตัวเลขจริงแล้ว กรุณาเปรียบเทียบตัวเลขจริงกับคาดการณ์และครั้งก่อน:
+- ชื่อข่าว: {news_item['title']}
 - เวลาประกาศ (ไทย): {news_item['time_bkk'].strftime('%d/%m %H:%M น.')}
 - ตัวเลขจริง (Actual): {actual_str}
 - คาดการณ์ (Forecast): {forecast_str}
 - ครั้งก่อน (Previous): {previous_str}
 
 คำสั่ง:
-1. ระบุทิศทางผลกระทบต่อ XAUUSD ("direction"): เลือกเพียง "ขึ้น" หรือ "ลง"
-2. วิเคราะห์ผลลัพธ์ของข่าวที่เกิดขึ้น ("summary"): สรุปสั้นกระชับ 2-3 ประโยค อธิบายว่าตัวเลขจริงเทียบกับคาดการณ์และครั้งก่อนเป็นอย่างไร และส่งผลต่อดอลลาร์/ยีลด์/ราคาทองคำ XAUUSD อย่างไร (หาก Actual ยังว่าง ให้วิเคราะห์ตามตัวเลขคาดการณ์และบริบทข่าว)
+1. เปรียบเทียบผลลัพธ์ ("comparison"): เลือกเพียง 1 คำจาก "สูงกว่าคาด", "ต่ำกว่าคาด", หรือ "ตามคาด" (เทียบ Actual กับ Forecast เป็นหลัก และพิจารณา Previous ประกอบ)
+2. ฟันธงผลกระทบต่อ XAUUSD ("direction"): เลือกเพียง "ขึ้น" หรือ "ลง" (ห้ามแทงกั๊ก)
+3. สรุปผลกระทบ ("summary"): สั้นกระชับ 2-3 ประโยค ระบุชัดว่าผลจริงเทียบกับ Forecast และ Previous เป็นอย่างไร และกระทบดอลลาร์/บอนด์ยีลด์/XAUUSD อย่างไร
 
 ตอบกลับเป็น JSON โครงสร้างนี้เท่านั้น:
 {{
+  "comparison": "ตามคาด",
   "direction": "ลง",
-  "summary": "คำวิเคราะห์ผลลัพธ์ของข่าวต่อ XAUUSD"
+  "summary": "คำวิเคราะห์เปรียบเทียบ Actual กับ Forecast/Previous และผลต่อ XAUUSD"
 }}
 """
     data = call_gemini_json(prompt, retries_per_model=2)
     if not isinstance(data, dict):
         return fallback
 
+    comp = normalize_comparison(data.get("comparison", "ตามคาด"))
     d = normalize_direction(data.get("direction", "ลง"))
     summary_txt = str(data.get("summary") or "").strip() or fallback["summary"]
     return {
+        "comparison": comp,
         "direction": d,
         "summary": summary_txt,
     }
@@ -519,20 +548,21 @@ def send_pre_news_alert(news_item, direction):
     post_discord(payload)
 
 
-def send_post_news_analysis(news_item, result):
+def send_post_news_analysis(news_item, result, fetched_at):
     d = normalize_direction(result.get("direction", "ลง"))
+    comp = normalize_comparison(result.get("comparison", "ตามคาด"))
     badge = dir_badge(d)
     color = 3066993 if d == "ขึ้น" else 15158332
-    actual_display = news_item.get("actual") or "รอตัวเลขจริง"
-    forecast_display = news_item.get("forecast") or "-"
-    previous_display = news_item.get("previous") or "-"
+    actual_display = str(news_item.get("actual") or "").strip()
+    forecast_display = str(news_item.get("forecast") or "-").strip()
+    previous_display = str(news_item.get("previous") or "-").strip()
     summary_str = str(result.get("summary") or "-")[:1020]
 
     payload = {
         "username": "TOPTEN NEWS",
         "embeds": [
             {
-                "title": f"📊 ผลลัพธ์ข่าว USD: {news_item['title']} ({d} {badge})",
+                "title": f"📊 ผลลัพธ์ข่าว USD: {news_item['title']} — {comp} ({d} {badge})",
                 "description": summary_str,
                 "color": color,
                 "fields": [
@@ -553,7 +583,10 @@ def send_post_news_analysis(news_item, result):
                     },
                 ],
                 "footer": {
-                    "text": f"TOPTEN NEWS • วิเคราะห์หลังข่าวออก 1 นาที ({news_item['time_bkk'].strftime('%H:%M น.')})",
+                    "text": (
+                        f"TOPTEN NEWS • ดึงผลจริงเวลา {fetched_at.strftime('%H:%M น.')} "
+                        f"(ข่าวออก {news_item['time_bkk'].strftime('%H:%M น.')})"
+                    ),
                 },
             }
         ],
@@ -562,7 +595,7 @@ def send_post_news_analysis(news_item, result):
 
 
 # ==========================================
-# 6. ลูปหลัก (07:00 น. + ก่อนข่าว 5 นาที + หลังข่าว 1 นาที + อาทิตย์ 20:00 น.)
+# 6. ลูปหลัก (07:00 น. + ก่อนข่าว 5 นาที + รอผลจริงหลังข่าว + อาทิตย์ 20:00 น.)
 # ==========================================
 def main():
     print("🚀 ระบบ TOPTEN NEWS เริ่มทำงานแบบสแตนด์อโลน...")
@@ -570,6 +603,8 @@ def main():
     last_sunday_weekly_date = None
     pre_notified_events = set()
     post_notified_events = set()
+    # key -> {"news": dict, "queued_at": datetime, "last_poll_at": datetime | None}
+    pending_post_news = {}
 
     news_now = get_high_impact_usd_news(force=True)
 
@@ -601,32 +636,79 @@ def main():
                 print(f"[{now.strftime('%H:%M:%S')}] ไม่มีข่าว High Impact USD ในช่วง 24 ชม. ข้างหน้า")
             last_morning_date = today_str
 
-        # 2. แจ้งเตือนล่วงหน้า 5 นาทีก่อนข่าวออก
+        # 2. แจ้งเตือนล่วงหน้า 5 นาทีก่อนข่าวออก + ลงคิวรอผลหลังข่าว
         all_news = get_high_impact_usd_news()
         for n in all_news:
+            event_key = make_event_key(n)
             diff_to_release = (n["time_bkk"] - now).total_seconds()
-            event_key = f"{n['title']}_{n['time_bkk'].isoformat()}"
+
             if 240 <= diff_to_release <= 300 and event_key not in pre_notified_events:
                 direction = analyze_single_news_direction(n)
                 send_pre_news_alert(n, direction)
                 pre_notified_events.add(event_key)
                 print(f"[{now.strftime('%H:%M:%S')}] แจ้งเตือนล่วงหน้า 5 นาที: {n['title']} ({direction})")
 
-        # 3. แจ้งเตือนหลังข่าวออก 1 นาที (เช่น ข่าวออก 20:30 แจ้งตอน 20:31)
-        has_recent_release = any(
-            60 <= (now - n["time_bkk"]).total_seconds() <= 180
-            for n in all_news
-        )
-        live_news = get_high_impact_usd_news(force=True) if has_recent_release else all_news
+            # เพิ่มข่าวที่ถึงเวลาออกแล้ว (หรือพ้นเวลาออกไม่เกิน 1 ชม. กรณีบอทรีสตาร์ทกลางคัน) เข้าคิวรอ Actual
+            elapsed = (now - n["time_bkk"]).total_seconds()
+            if (
+                60 <= elapsed <= POST_WAIT_MAX_SECONDS
+                and event_key not in post_notified_events
+                and event_key not in pending_post_news
+            ):
+                pending_post_news[event_key] = {
+                    "news": n,
+                    "queued_at": now,
+                    "last_poll_at": None,
+                }
+                print(f"[{now.strftime('%H:%M:%S')}] เพิ่มเข้าคิวรอตัวเลข Actual: {n['title']}")
 
-        for n in live_news:
-            elapsed_since_release = (now - n["time_bkk"]).total_seconds()
-            event_key = f"{n['title']}_{n['time_bkk'].isoformat()}"
-            if 60 <= elapsed_since_release <= 180 and event_key not in post_notified_events:
-                result = analyze_post_news_result(n)
-                send_post_news_analysis(n, result)
-                post_notified_events.add(event_key)
-                print(f"[{now.strftime('%H:%M:%S')}] วิเคราะห์หลังข่าวออก 1 นาที: {n['title']} ({result['direction']})")
+        # 3. ตรวจคิวหลังข่าว: ถ้า Actual ยังว่างให้ลองใหม่ทุก 60 วินาที จนกว่าจะได้ค่าจริง
+        if pending_post_news:
+            due_keys = []
+            for key, entry in list(pending_post_news.items()):
+                elapsed_wait = (now - entry["queued_at"]).total_seconds()
+                if elapsed_wait > POST_WAIT_MAX_SECONDS:
+                    print(
+                        f"[{now.strftime('%H:%M:%S')}] เกินเวลารอ Actual ({POST_WAIT_MAX_SECONDS}s) "
+                        f"สำหรับ {entry['news']['title']} — ยกเลิกคิวโดยไม่ส่งการ์ดว่าง"
+                    )
+                    del pending_post_news[key]
+                    continue
+
+                last_poll = entry["last_poll_at"]
+                if last_poll is None or (now - last_poll).total_seconds() >= POST_POLL_INTERVAL_SECONDS:
+                    due_keys.append(key)
+
+            if due_keys:
+                live_news = get_high_impact_usd_news(force=True, min_attempt_interval=0)
+                fetch_time = LAST_SUCCESS_FETCH or now
+                live_map = {make_event_key(item): item for item in live_news}
+
+                for key in due_keys:
+                    if key not in pending_post_news:
+                        continue
+                    entry = pending_post_news[key]
+                    entry["last_poll_at"] = now
+
+                    latest_item = live_map.get(key, entry["news"])
+                    entry["news"] = latest_item
+                    actual_val = str(latest_item.get("actual") or "").strip()
+
+                    if not actual_val:
+                        print(
+                            f"[{now.strftime('%H:%M:%S')}] Actual ยังว่างสำหรับ {latest_item['title']} "
+                            f"— ลองใหม่ใน {POST_POLL_INTERVAL_SECONDS} วินาที"
+                        )
+                        continue
+
+                    result = analyze_post_news_result(latest_item)
+                    send_post_news_analysis(latest_item, result, fetch_time)
+                    post_notified_events.add(key)
+                    del pending_post_news[key]
+                    print(
+                        f"[{now.strftime('%H:%M:%S')}] วิเคราะห์ผลจริงสำเร็จ: {latest_item['title']} "
+                        f"(Actual={actual_val} | {result['comparison']} | {result['direction']})"
+                    )
 
         # 4. สรุปสัปดาห์หน้า ทุกวันอาทิตย์ เวลา 20:00 - 20:05 น.
         if now.weekday() == 6 and now.hour == 20 and now.minute < 5 and last_sunday_weekly_date != today_str:
